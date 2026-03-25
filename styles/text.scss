@@ -896,6 +896,9 @@ span + .sn-link {
   overflow-x: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--theme-borderColor) var(--theme-commentBg);
+  white-space: normal;
+  word-wrap: break-word;
+  word-break: break-word;
 }
 
 .sn-math.focused {

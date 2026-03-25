@@ -246,42 +246,45 @@ const subClause = (sub, num, table = 'Item', me, showNsfw) => {
 }
 
 // Inverted filter: show items BELOW the threshold (for desperados)
+// Uses the indexed netInvestment column for efficient filtering
 function invertedInvestmentClause (postsSatsFilter, commentsSatsFilter) {
-  // null means "show all" — nothing is below -infinity, so return no results
   if (postsSatsFilter == null && commentsSatsFilter == null) {
     return 'FALSE'
   }
 
   const postsExpr = postsSatsFilter == null
     ? 'FALSE'
-    : `"Item"."netInvestment" < ${postsSatsFilter}`
+    : `"Item"."netInvestment" < ${Number(postsSatsFilter) || 0}`
   const commentsExpr = commentsSatsFilter == null
     ? 'FALSE'
-    : `"Item"."netInvestment" < ${commentsSatsFilter}`
+    : `"Item"."netInvestment" < ${Number(commentsSatsFilter) || 0}`
 
   return `(
     CASE WHEN "Item"."parentId" IS NULL
-      THEN ${postsExpr}
-      ELSE ${commentsExpr}
+      THEN (${postsExpr})
+      ELSE (${commentsExpr})
     END
   )`
 }
 
-// Uses the indexed netInvestment column for efficient filtering
 // ownerBypass: if true, always show the user's own items regardless of filter
 function investmentClause (postsSatsFilter, commentsSatsFilter, meId, ownerBypass) {
-  // null means "show all" — no filter for that dimension
   if (postsSatsFilter == null && commentsSatsFilter == null) {
     return ''
   }
 
-  const ownerClause = ownerBypass && meId ? ` OR "Item"."userId" = ${meId}` : ''
+  // Si meId no existe o falla, usamos 0 para que el SQL no explote
+  const safeMeId = Number(meId) || 0
+  const ownerClause = (ownerBypass && safeMeId) ? ` OR "Item"."userId" = ${safeMeId}` : ''
+
+  // Usamos || 0 como seguro contra NaN
   const postsExpr = postsSatsFilter == null
     ? 'TRUE'
-    : `"Item"."netInvestment" >= ${postsSatsFilter}${ownerClause}`
+    : `("Item"."netInvestment" >= ${Number(postsSatsFilter) || 0}${ownerClause})`
+
   const commentsExpr = commentsSatsFilter == null
     ? 'TRUE'
-    : `"Item"."netInvestment" >= ${commentsSatsFilter}${ownerClause}`
+    : `("Item"."netInvestment" >= ${Number(commentsSatsFilter) || 0}${ownerClause})`
 
   return `(
     CASE WHEN "Item"."parentId" IS NULL
@@ -317,13 +320,13 @@ export async function filterClause (type, sub, sort, { me, userLoader, subLoader
     postsSatsFilter = territory.postsSatsFilter
   } else if (territory) {
     // non-curated in territory: most permissive of user/territory
-    // null (show all) beats any number since it's conceptually -infinity
-    postsSatsFilter = me
-      ? (postsSatsFilter == null ? null : Math.min(postsSatsFilter, territory.postsSatsFilter))
-      : territory.postsSatsFilter
+    if (!me) {
+      postsSatsFilter = territory.postsSatsFilter
+    } else if (postsSatsFilter !== null) {
+      postsSatsFilter = Math.min(postsSatsFilter, territory.postsSatsFilter)
+    }
   } else if (isCurated) {
     // homepage curated: enforce homepage minimum
-    // null (show all) defers to the homepage threshold
     postsSatsFilter = postsSatsFilter == null
       ? HOMEPAGE_POSTS_SATS_FILTER
       : Math.max(postsSatsFilter, HOMEPAGE_POSTS_SATS_FILTER)
@@ -446,19 +449,19 @@ export default {
               ${relationClause(type)}
               ${payInJoinFilter(me)}
               ${whereClause(
-                '"Item".created_at <= $1',
+                whenClause(when || 'forever', 'Item'),
                 '"Item"."deletedAt" IS NULL',
-                subClause(sub, 4, subClauseTable(type), me, showNsfw),
+                subClause(sub, 5, subClauseTable(type), me, showNsfw),
                 activeOrMine(me),
                 await filterClause(type, sub, 'new', ctx),
                 typeClause(type),
                 muteClause(me)
               )}
               ORDER BY "PayIn"."payInStateChangedAt" DESC
-              OFFSET $2
-              LIMIT $3`,
+              OFFSET $3
+              LIMIT $4`,
             orderBy: 'ORDER BY "PayIn"."payInStateChangedAt" DESC'
-          }, decodedCursor.time, decodedCursor.offset, limit, ...subArr)
+          }, ...whenRange(when, from, to || decodedCursor.time), decodedCursor.offset, limit, ...subArr)
           break
         case 'top':
           items = await itemQueryWithMeta({
@@ -512,7 +515,6 @@ export default {
               orderBy: 'ORDER BY position ASC'
             }, ...subArr)
           }
-
           items = await itemQueryWithMeta({
             me,
             models,
@@ -521,7 +523,6 @@ export default {
                 FROM "Item"
                 ${payInJoinFilter(me)}
                 ${whereClause(
-                  // in home (sub undefined), filter out global pinned items since we inject them later
                   sub ? '"Item"."pinId" IS NULL' : 'NOT ("Item"."pinId" IS NOT NULL AND "Item"."subNames" IS NULL)',
                   '"Item"."deletedAt" IS NULL',
                   '"Item"."parentId" IS NULL',
@@ -529,7 +530,8 @@ export default {
                   activeOrMine(me),
                   '"Item".status = \'ACTIVE\'',
                   await filterClause(type, sub, 'lit', ctx),
-                  subClause(sub, 3, 'Item', me, showNsfw),
+                  subClause(sub, 4, 'Item', me, showNsfw),
+                  whenClause(when || 'forever', 'Item'),
                   muteClause(me))}
                 ORDER BY ranklit DESC, "Item".id DESC
                 OFFSET $1

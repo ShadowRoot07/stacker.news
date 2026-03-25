@@ -88,8 +88,20 @@ self.addEventListener('push', function (event) {
       throw new Error('no payload in push event')
     }
 
-    // adapt declarative payload for legacy Push API
-    options = notification || {}
+    // --- CLEANING FUNCTION ---
+    const plainText = (str) => {
+      if (!str) return str
+      return str
+        .replace(/\[(.*?)\]\(.*?\)/g, '$1') // Quita links de Markdown [texto](url) -> texto
+        .replace(/[*_~`]/g, '')             // Quita negritas, cursivas, código
+        .replace(/<[^>]*>?/gm, '')          // Quita HTML si lo hubiera
+        .trim()
+    }
+
+    options = {
+      ...notification,
+      body: plainText(notification.body) // Limpiamos el cuerpo aquí
+    }
     title = notification.title
   } catch (err) {
     // we show a default nofication on any error because we *must* show a notification
